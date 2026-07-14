@@ -51,16 +51,16 @@ class AdminController extends Controller
         $pendapatanPmt = Permintaan::where('Status', 'Selesai')
                             ->with('produk')
                             ->get()
-                            ->sum(fn($item) => $item->Jumlah_Diminta * ($item->produk->Harga_Produksi ?? 0));
+                            ->sum(fn($item) => $item->Jumlah_Diminta * ($item->produk?->Harga_Produksi ?? 0));
 
         $trxTerbaru = Transaksi::with(['produk.produsen', 'mitra'])
                         ->orderBy('Tanggal_Transaksi', 'desc')
                         ->limit(5)->get()
                         ->map(fn($item) => [
                             'id'            => $item->Id_Transaksi,
-                            'nama_produsen' => $item->produk->produsen->Nama_Produsen ?? '-',
-                            'nama_mitra'    => $item->mitra->Nama_Mitra ?? '-',
-                            'nama_produk'   => $item->produk->Nama_Produk ?? '-',
+                            'nama_produsen' => $item->produk?->produsen?->Nama_Produsen ?? '-',
+                            'nama_mitra'    => $item->mitra?->Nama_Mitra ?? '-',
+                            'nama_produk'   => $item->produk?->Nama_Produk ?? '-',
                             'jumlah'        => $item->Jumlah,
                             'total_harga'   => (float) $item->Total_Harga,
                             'status'        => $item->Status,
@@ -73,11 +73,11 @@ class AdminController extends Controller
                         ->limit(5)->get()
                         ->map(fn($item) => [
                             'id'            => $item->Id_Permintaan,
-                            'nama_produsen' => $item->produk->produsen->Nama_Produsen ?? '-',
-                            'nama_mitra'    => $item->mitra->Nama_Mitra ?? '-',
-                            'nama_produk'   => $item->produk->Nama_Produk ?? '-',
+                            'nama_produsen' => $item->produk?->produsen?->Nama_Produsen ?? '-',
+                            'nama_mitra'    => $item->mitra?->Nama_Mitra ?? '-',
+                            'nama_produk'   => $item->produk?->Nama_Produk ?? '-',
                             'jumlah'        => $item->Jumlah_Diminta,
-                            'total_harga'   => (float) ($item->Jumlah_Diminta * ($item->produk->Harga_Produksi ?? 0)),
+                            'total_harga'   => (float) ($item->Jumlah_Diminta * ($item->produk?->Harga_Produksi ?? 0)),
                             'status'        => $item->Status,
                             'tanggal'       => $item->Tanggal_Permintaan,
                             'jenis'         => 'permintaan',
@@ -189,9 +189,9 @@ class AdminController extends Controller
                 ->get()
                 ->map(fn($item) => [
                     'id'                 => $item->Id_Transaksi,
-                    'nama_mitra'         => $item->mitra->Nama_Mitra ?? '-',
-                    'nama_produsen'      => $item->produk->produsen->Nama_Produsen ?? '-',
-                    'nama_produk'        => $item->produk->Nama_Produk ?? '-',
+                    'nama_mitra'         => $item->mitra?->Nama_Mitra ?? '-',
+                    'nama_produsen'      => $item->produk?->produsen?->Nama_Produsen ?? '-',
+                    'nama_produk'        => $item->produk?->Nama_Produk ?? '-',
                     'jumlah'             => $item->Jumlah,
                     'total_harga'        => (float) $item->Total_Harga,
                     'status'             => $item->Status,
@@ -209,11 +209,11 @@ class AdminController extends Controller
                 ->get()
                 ->map(fn($item) => [
                     'id'                 => $item->Id_Permintaan,
-                    'nama_mitra'         => $item->mitra->Nama_Mitra ?? '-',
-                    'nama_produsen'      => $item->produk->produsen->Nama_Produsen ?? '-',
-                    'nama_produk'        => $item->produk->Nama_Produk ?? '-',
+                    'nama_mitra'         => $item->mitra?->Nama_Mitra ?? '-',
+                    'nama_produsen'      => $item->produk?->produsen?->Nama_Produsen ?? '-',
+                    'nama_produk'        => $item->produk?->Nama_Produk ?? '-',
                     'jumlah'             => $item->Jumlah_Diminta,
-                    'total_harga'        => (float) ($item->Jumlah_Diminta * ($item->produk->Harga_Produksi ?? 0)),
+                    'total_harga'        => (float) ($item->Jumlah_Diminta * ($item->produk?->Harga_Produksi ?? 0)),
                     'status'             => $item->Status,
                     'tanggal'            => $item->Tanggal_Permintaan,
                     'jenis'              => 'permintaan',
@@ -240,24 +240,56 @@ class AdminController extends Controller
                 ->map(function($item) {
                     // Cari tanggal pembuatan dari tabel asal (transaksi atau permintaan)
                     $tanggalPembuatan = null;
+                    $namaProdusen = null;
                     if (str_starts_with($item->id_transaksi ?? '', 'PMT')) {
                         $pmt = DB::table('permintaan')
                             ->where('Id_Permintaan', $item->id_transaksi)
-                            ->select('Tanggal_Permintaan')
+                            ->select('Tanggal_Permintaan', 'Id_Produksi')
                             ->first();
                         $tanggalPembuatan = $pmt ? $pmt->Tanggal_Permintaan : null;
+
+                        // Join: permintaan → produk (produksi) → produsen
+                        if ($pmt && $pmt->Id_Produksi) {
+                            $produk = DB::table('produksi')
+                                ->where('Id_Produksi', $pmt->Id_Produksi)
+                                ->select('Id_Produsen')
+                                ->first();
+                            if ($produk && $produk->Id_Produsen) {
+                                $produsen = DB::table('produsen')
+                                    ->where('Id_Produsen', $produk->Id_Produsen)
+                                    ->select('Nama_Produsen')
+                                    ->first();
+                                $namaProdusen = $produsen ? $produsen->Nama_Produsen : null;
+                            }
+                        }
                     } else {
                         $trx = DB::table('transaksi')
                             ->where('Id_Transaksi', $item->id_transaksi)
-                            ->select('Tanggal_Transaksi')
+                            ->select('Tanggal_Transaksi', 'Id_Produksi')
                             ->first();
                         $tanggalPembuatan = $trx ? $trx->Tanggal_Transaksi : null;
+
+                        // Join: transaksi → produk (produksi) → produsen
+                        if ($trx && $trx->Id_Produksi) {
+                            $produk = DB::table('produksi')
+                                ->where('Id_Produksi', $trx->Id_Produksi)
+                                ->select('Id_Produsen')
+                                ->first();
+                            if ($produk && $produk->Id_Produsen) {
+                                $produsen = DB::table('produsen')
+                                    ->where('Id_Produsen', $produk->Id_Produsen)
+                                    ->select('Nama_Produsen')
+                                    ->first();
+                                $namaProdusen = $produsen ? $produsen->Nama_Produsen : null;
+                            }
+                        }
                     }
 
                     return [
                         'id_pesanan'        => $item->id_transaksi,
                         'jenis'             => $item->jenis,
                         'mitra'             => $item->nama_mitra ?? '-',
+                        'nama_produsen'     => $namaProdusen ?? '-',
                         'produk'            => $item->nama_produk ?? '-',
                         'total'             => $item->jumlah_bayar,
                         'tanggal'           => $item->tanggal_bayar,
@@ -319,7 +351,7 @@ public function getPencairan()
             ->get()
             ->map(fn($item) => [
                 'id_pencairan'          => $item->id_pencairan,
-                'nama_produsen'         => $item->produsen->Nama_Produsen ?? '-',
+                'nama_produsen'         => $item->produsen?->Nama_Produsen ?? '-',
                 'jumlah_dana'           => (int) $item->jumlah_dana,
                 'nama_bank'             => $item->nama_bank,
                 'no_rekening'           => $item->no_rekening,

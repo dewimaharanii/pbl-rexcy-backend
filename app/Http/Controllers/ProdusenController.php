@@ -467,16 +467,16 @@ public function ajukanPencairan(Request $request)
     $pendapatanTrx = Transaksi::whereHas('produk', function ($q) use ($idProdusen) {
             $q->where('Id_Produsen', $idProdusen);
         })
-        ->whereIn('Status', ['Status', 'Selesai'])
+        ->where('Status', 'Selesai')
         ->sum('Total_Harga');
 
     $pendapatanPmt = Permintaan::with('produk')
         ->whereHas('produk', function ($q) use ($idProdusen) {
             $q->where('Id_Produsen', $idProdusen);
         })
-        ->whereIn('Status', ['Status', 'Selesai'])
+        ->where('Status', 'Selesai')
         ->get()
-        ->sum(fn($item) => $item->Jumlah_Diminta * ($item->produk->Harga_Produksi ?? 0));
+        ->sum(fn($item) => $item->Jumlah_Diminta * ($item->produk?->Harga_Produksi ?? 0));
 
     $totalPendapatan = $pendapatanTrx + $pendapatanPmt;
 
@@ -533,16 +533,16 @@ public function getSaldoProdusen(Request $request)
     $pendapatanTrx = Transaksi::whereHas('produk', function ($q) use ($idProdusen) {
             $q->where('Id_Produsen', $idProdusen);
         })
-        ->whereIn('Status', ['Status', 'Selesai'])
+        ->where('Status', 'Selesai')
         ->sum('Total_Harga');
 
     $pendapatanPmt = Permintaan::with('produk')
         ->whereHas('produk', function ($q) use ($idProdusen) {
             $q->where('Id_Produsen', $idProdusen);
         })
-        ->whereIn('Status', ['Status', 'Selesai'])
+        ->where('Status', 'Selesai')
         ->get()
-        ->sum(fn($item) => $item->Jumlah_Diminta * ($item->produk->Harga_Produksi ?? 0));
+        ->sum(fn($item) => $item->Jumlah_Diminta * ($item->produk?->Harga_Produksi ?? 0));
 
     $totalPendapatan = $pendapatanTrx + $pendapatanPmt;
 
