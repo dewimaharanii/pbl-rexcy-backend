@@ -299,6 +299,10 @@ class AdminController extends Controller
                         'bukti_url'         => $item->bukti_transfer
                             ? url('api/file/bukti/' . basename($item->bukti_transfer))
                             : null,
+                        // Info pembayaran Midtrans (null untuk pembayaran manual lama)
+                        'order_id'          => $item->order_id ?? null,
+                        'metode_pembayaran' => $item->metode_pembayaran ?? null,
+                        'dibayar_pada'      => $item->dibayar_pada ?? null,
                     ];
                 });
 

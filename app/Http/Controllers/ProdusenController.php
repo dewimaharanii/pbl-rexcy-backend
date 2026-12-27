@@ -16,6 +16,53 @@ use Carbon\Carbon;
 
 class ProdusenController extends Controller
 {
+    private function statusTampilAktif(): array
+    {
+        return ['pending', 'menunggu', 'diterima', 'menunggu validasi', 'menungguverifikasi', 'dibayar', 'diproses'];
+    }
+
+    private function statusMenungguProses(): array
+    {
+        return ['pending', 'menunggu', 'diterima', 'menunggu validasi', 'menungguverifikasi', 'dibayar'];
+    }
+
+    private function ambilAntrean(string $modelClass, $produsen, string $dateColumn, string $idColumn)
+    {
+        return $modelClass::whereHas('produk', function ($q) use ($produsen) {
+                $q->where('Id_Produsen', $produsen->Id_Produsen);
+            })
+            ->whereIn(DB::raw('LOWER(Status)'), $this->statusTampilAktif())
+            ->orderBy($dateColumn, 'asc')
+            ->orderBy($idColumn, 'asc')
+            ->get();
+    }
+
+    private function menghitungAntrean($collection, string $idColumn): array
+    {
+        $result = [];
+        $nomor = 0;
+        $penghalang = null;
+
+        foreach ($collection as $item) {
+            $nomor++;
+            $id = (string) $item->{$idColumn};
+            $status = strtolower((string) $item->Status);
+
+            $result[$id] = [
+                'urutan_antrean'     => $nomor,
+                'status'             => $status,
+                'bisa_diproses'      => $penghalang === null && $status === 'dibayar',
+                'antrean_penghalang' => $penghalang,
+            ];
+
+            if ($penghalang === null && in_array($status, $this->statusMenungguProses(), true)) {
+                $penghalang = $nomor;
+            }
+        }
+
+        return $result;
+    }
+
    // Register Produsen
 
     public function register(Request $request)
@@ -237,19 +284,28 @@ class ProdusenController extends Controller
 
     public function getPermintaanMasuk(Request $request)
     {
-        $produsen   = $request->user();
+        $produsen = $request->user();
+
+        $antrean = $this->menghitungAntrean(
+            $this->ambilAntrean(Permintaan::class, $produsen, 'Tanggal_Permintaan', 'Id_Permintaan'),
+            'Id_Permintaan'
+        );
+
         $permintaan = Permintaan::whereHas('produk', function ($q) use ($produsen) {
                             $q->where('Id_Produsen', $produsen->Id_Produsen);
                         })
-                        // 🚀 PERBAIKAN: Tambahkan status Menunggu Validasi agar pesanan tampil di produsen
-                       ->whereIn('Status', ['Pending', 'Menunggu', 'Diterima', 'Menunggu Validasi', 'MenungguVerifikasi', 'Dibayar', 'DiProses', 'pending', 'menunggu', 'diterima', 'menunggu validasi', 'menungguverifikasi', 'dibayar', 'diproses'])
+                        ->whereIn(DB::raw('LOWER(Status)'), $this->statusTampilAktif())
+                        ->orderBy('Tanggal_Permintaan', 'desc')
+                        ->orderBy('Id_Permintaan', 'desc')
                         ->with(['produk', 'mitra'])->get();
 
-        $mapped = $permintaan->map(function ($item) {
+        $mapped = $permintaan->map(function ($item) use ($antrean) {
+            $info = $antrean[$item->Id_Permintaan] ?? [];
             return [
                 'id_permintaan'      => $item->Id_Permintaan,
                 'nama_mitra'         => $item->mitra ? $item->mitra->Nama_Mitra : 'Mitra',
                 'nama_produk'        => $item->produk ? $item->produk->Nama_Produk : '-',
+                'nama_produksi'      => $item->produk ? $item->produk->Nama_Produk : '-',
                 'jumlah_permintaan'  => $item->Jumlah_Diminta,
                 'status'             => strtolower($item->Status),
                 'tanggal_permintaan' => $item->Tanggal_Permintaan,
@@ -258,6 +314,11 @@ class ProdusenController extends Controller
                 'nama_pemesan'       => $item->nama_pemesan ?? '',
                 'no_telp'            => $item->no_telp ?? '',
                 'alamat_pemesan'     => $item->alamat_pemesan ?? '',
+                'alamat_pengiriman'  => $item->alamat_pemesan ?? '',
+                'catatan'            => $item->Catatan ?? '',
+                'urutan_antrean'     => $info['urutan_antrean'] ?? 0,
+                'bisa_diproses'      => $info['bisa_diproses'] ?? false,
+                'antrean_penghalang' => $info['antrean_penghalang'] ?? null,
             ];
         });
         return response()->json(['success' => true, 'data' => $mapped]);
@@ -280,6 +341,22 @@ class ProdusenController extends Controller
 
         $produk = Produk::where('Id_Produksi', $p->Id_Produksi)->first();
         if (!$produk) return response()->json(['success' => false, 'message' => 'Produk tidak ditemukan'], 404);
+
+        $produsen = Produsen::where('Id_Produsen', $produk->Id_Produsen)->first();
+        if ($produsen) {
+            $antrean = $this->menghitungAntrean(
+                $this->ambilAntrean(Permintaan::class, $produsen, 'Tanggal_Permintaan', 'Id_Permintaan'),
+                'Id_Permintaan'
+            );
+            $info = $antrean[$p->Id_Permintaan] ?? null;
+            if ($info && $info['antrean_penghalang'] !== null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Antrean #{$info['antrean_penghalang']} belum diproses. Selesaikan antrean sebelum {$info['urutan_antrean']} terlebih dahulu.",
+                ], 409);
+            }
+        }
+
         if ($produk->Jumlah_Stok < $p->Jumlah_Diminta) {
             return response()->json(['success' => false, 'message' => "Stok tidak cukup. Tersisa: {$produk->Jumlah_Stok} kg"], 400);
         }
@@ -305,19 +382,28 @@ class ProdusenController extends Controller
 
     public function getRiwayatTransaksi(Request $request)
     {
-        $produsen  = $request->user();
+        $produsen = $request->user();
+
+        $antrean = $this->menghitungAntrean(
+            $this->ambilAntrean(Transaksi::class, $produsen, 'Tanggal_Transaksi', 'Id_Transaksi'),
+            'Id_Transaksi'
+        );
+
         $transaksi = Transaksi::whereHas('produk', function ($q) use ($produsen) {
                             $q->where('Id_Produsen', $produsen->Id_Produsen);
                         })
-                        // 🚀 PERBAIKAN: Tambahkan status Menunggu Validasi di TRX juga
-                        ->whereIn('Status', ['Pending', 'Menunggu', 'Menunggu Validasi', 'MenungguVerifikasi', 'Dibayar', 'DiProses', 'pending', 'menunggu', 'menunggu validasi', 'menungguverifikasi', 'dibayar', 'diproses'])
+                        ->whereIn(DB::raw('LOWER(Status)'), $this->statusTampilAktif())
+                        ->orderBy('Tanggal_Transaksi', 'desc')
+                        ->orderBy('Id_Transaksi', 'desc')
                         ->with(['produk', 'mitra'])->get();
 
-        $mapped = $transaksi->map(function ($item) {
+        $mapped = $transaksi->map(function ($item) use ($antrean) {
+            $info = $antrean[$item->Id_Transaksi] ?? [];
             return [
                 'id_permintaan'      => $item->Id_Transaksi,
                 'nama_mitra'         => $item->mitra ? $item->mitra->Nama_Mitra : 'Mitra',
                 'nama_produk'        => $item->produk ? $item->produk->Nama_Produk : '-',
+                'nama_produksi'      => $item->produk ? $item->produk->Nama_Produk : '-',
                 'jumlah_permintaan'  => $item->Jumlah,
                 'status'             => strtolower($item->Status),
                 'tanggal_permintaan' => $item->Tanggal_Transaksi,
@@ -326,6 +412,11 @@ class ProdusenController extends Controller
                 'nama_pemesan'       => $item->nama_pemesan ?? '',
                 'no_telp'            => $item->no_telp ?? '',
                 'alamat_pemesan'     => $item->alamat_pemesan ?? '',
+                'alamat_pengiriman'  => $item->alamat_pemesan ?? '',
+                'catatan'            => $item->catatan ?? '',
+                'urutan_antrean'     => $info['urutan_antrean'] ?? 0,
+                'bisa_diproses'      => $info['bisa_diproses'] ?? false,
+                'antrean_penghalang' => $info['antrean_penghalang'] ?? null,
             ];
         });
         return response()->json(['success' => true, 'data' => $mapped]);
@@ -338,6 +429,22 @@ class ProdusenController extends Controller
 
         $produk = Produk::where('Id_Produksi', $t->Id_Produksi)->first();
         if (!$produk) return response()->json(['success' => false, 'message' => 'Produk tidak ditemukan'], 404);
+
+        $produsen = Produsen::where('Id_Produsen', $produk->Id_Produsen)->first();
+        if ($produsen) {
+            $antrean = $this->menghitungAntrean(
+                $this->ambilAntrean(Transaksi::class, $produsen, 'Tanggal_Transaksi', 'Id_Transaksi'),
+                'Id_Transaksi'
+            );
+            $info = $antrean[$t->Id_Transaksi] ?? null;
+            if ($info && $info['antrean_penghalang'] !== null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Antrean #{$info['antrean_penghalang']} belum diproses. Selesaikan antrean sebelum {$info['urutan_antrean']} terlebih dahulu.",
+                ], 409);
+            }
+        }
+
         if ($produk->Jumlah_Stok < $t->Jumlah) {
             return response()->json(['success' => false, 'message' => "Stok tidak cukup. Tersisa: {$produk->Jumlah_Stok} kg"], 400);
         }
@@ -389,6 +496,8 @@ class ProdusenController extends Controller
 
                 'nama_produk'        => $item->produk ? $item->produk->Nama_Produk : '-',
 
+                'nama_produksi'      => $item->produk ? $item->produk->Nama_Produk : '-',
+
                 'jumlah_permintaan'  => $item->Jumlah,
 
                 'status'             => strtolower($item->Status),
@@ -406,6 +515,10 @@ class ProdusenController extends Controller
                 'no_telp'            => $item->no_telp ?? '',
 
                 'alamat_pemesan'     => $item->alamat_pemesan ?? '',
+
+                'alamat_pengiriman'  => $item->alamat_pemesan ?? '',
+
+                'catatan'            => $item->catatan ?? '',
 
             ];
 
@@ -431,6 +544,7 @@ class ProdusenController extends Controller
                 'id_permintaan'      => $item->Id_Permintaan,
                 'nama_mitra'         => $item->mitra ? $item->mitra->Nama_Mitra : 'Mitra',
                 'nama_produk'        => $item->produk ? $item->produk->Nama_Produk : '-',
+                'nama_produksi'      => $item->produk ? $item->produk->Nama_Produk : '-',
                 'jumlah_permintaan'  => $item->Jumlah_Diminta,
                 'status'             => strtolower($item->Status),
                 'tanggal_permintaan' => $item->Tanggal_Permintaan,
@@ -443,6 +557,10 @@ class ProdusenController extends Controller
                 'no_telp'            => $item->no_telp ?? '',
 
                 'alamat_pemesan'     => $item->alamat_pemesan ?? '',
+
+                'alamat_pengiriman'  => $item->alamat_pemesan ?? '',
+
+                'catatan'            => $item->Catatan ?? '',
 
             ];
         });
@@ -458,7 +576,7 @@ public function ajukanPencairan(Request $request)
     $request->validate([
         'jumlah_dana'           => 'required|numeric|min:1',
         'nama_bank'             => 'required|string',
-        'no_rekening'           => 'required|string',
+        'no_rekening'           => 'required|string|min:6|max:20',
         'nama_pemilik_rekening' => 'required|string',
     ]);
 

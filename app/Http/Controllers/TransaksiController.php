@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Transaksi;
 use App\Models\Produk;
+use App\Services\MidtransService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -15,10 +16,25 @@ class TransaksiController extends Controller
         try {
             $user = $request->user();
 
-            // Simpan gambar jika ada (opsional)
-            $imagePath = null;
-            if ($request->hasFile('bukti_transfer')) {
-                $imagePath = $request->file('bukti_transfer')->store('bukti_pembayaran', 'public');
+            // Ambil nilai field — support lowercase maupun mixed case dari Flutter
+            $idProduksi  = $request->input('id_produksi') ?? $request->input('Id_Produksi');
+            $jumlah      = (int) ($request->input('jumlah') ?? $request->input('Jumlah') ?? 0);
+            $totalHarga  = (int) ($request->input('total_harga') ?? $request->input('Total_Harga') ?? 0);
+            $catatan     = $request->input('catatan') ?? $request->input('Catatan', '');
+            $namaPemesan = $request->input('nama_pemesan') ?? $request->input('Nama_Pemesan', '');
+            $noTelp      = $request->input('no_telp') ?? $request->input('No_Telp', '');
+            $alamat      = $request->input('alamat') ?? $request->input('Alamat_Pemesan', $request->input('Alamat', ''));
+
+            if (!$idProduksi || $jumlah < 1 || $totalHarga < 1) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Produk, jumlah, dan total harga wajib valid',
+                ], 422);
+            }
+
+            $produk = Produk::find($idProduksi);
+            if (!$produk) {
+                return response()->json(['success' => false, 'message' => 'Produk tidak ditemukan'], 404);
             }
 
             // Generate ID Transaksi
@@ -27,14 +43,15 @@ class TransaksiController extends Controller
                 ? 'TRX' . str_pad((int) substr($lastTrx->Id_Transaksi, 3) + 1, 3, '0', STR_PAD_LEFT)
                 : 'TRX001';
 
-            // Ambil nilai field — support lowercase maupun mixed case dari Flutter
-            $idProduksi = $request->input('id_produksi') ?? $request->input('Id_Produksi');
-            $jumlah     = $request->input('jumlah')      ?? $request->input('Jumlah');
-            $totalHarga = $request->input('total_harga') ?? $request->input('Total_Harga') ?? 0;
-            $catatan    = $request->input('catatan')     ?? $request->input('Catatan', '');
-            $namaPemesan = $request->input('nama_pemesan') ?? $request->input('Nama_Pemesan', '');
-            $noTelp     = $request->input('no_telp')     ?? $request->input('No_Telp', '');
-            $alamat     = $request->input('alamat')      ?? $request->input('Alamat_Pemesan', $request->input('Alamat', ''));
+            $customer = [
+                'first_name' => $namaPemesan ?: ($user->Nama_Mitra ?? 'Mitra Hilir'),
+                'phone'      => $noTelp ?: ($user->No_HP ?? ''),
+            ];
+            if (!empty($user->Email)) {
+                $customer['email'] = $user->Email;
+            }
+
+            $snap = MidtransService::buatSnap($newId, $totalHarga, $customer);
 
             // Buat Transaksi
             Transaksi::create([
@@ -52,27 +69,33 @@ class TransaksiController extends Controller
             ]);
 
             // Masukkan ke Tabel Pembayaran untuk Admin
-            $produk = Produk::find($idProduksi);
             DB::table('pembayaran')->insert([
                 'id_transaksi'      => $newId,
+                'order_id'          => $newId,
+                'snap_token'        => $snap['snap_token'],
+                'id_mitra'          => $user->Id_Mitra,
                 'jenis'             => 'pembelian',
                 'nama_mitra'        => $user->Nama_Mitra ?? 'Mitra Hilir',
-                'nama_produk'       => $produk ? $produk->Nama_Produk : 'Produk Laut',
+                'nama_produk'       => $produk->Nama_Produk,
                 'jumlah_bayar'      => $totalHarga,
-                'bukti_transfer'    => $imagePath,
+                'bukti_transfer'    => null,
                 'tanggal_bayar'     => now(),
                 'status_pembayaran' => 'Menunggu Konfirmasi',
+                'metode_pembayaran' => 'midtrans',
             ]);
 
             return response()->json([
-                'success' => true,
-                'message' => 'Pembelian berhasil, menunggu validasi Admin',
+                'success'    => true,
+                'message'    => 'Silakan selesaikan pembayaran melalui Midtrans',
+                'order_id'   => $snap['order_id'],
+                'snap_url'   => $snap['snap_url'],
+                'snap_token' => $snap['snap_token'],
             ]);
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
-                'message' => $e->getMessage(),
-            ]);
+                'message' => 'Gagal membuat pembayaran Midtrans: ' . $e->getMessage(),
+            ], 500);
         }
     }
 

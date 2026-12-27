@@ -7,6 +7,8 @@ use App\Http\Controllers\ProdusenController;
 use App\Http\Controllers\TransaksiController;
 use App\Http\Controllers\AdminController;
 use App\Http\Controllers\FileController;
+use App\Http\Controllers\MidtransController;
+use App\Http\Controllers\TrackingController;
 
 // ==========================================
 // RUTE MITRA HILIR (PEMBELI)
@@ -32,6 +34,11 @@ Route::prefix('mitra')->group(function () {
         //Transaksi & Pembayaran
         Route::get('/pesanan-all', [MitraHilirController::class, 'getPesananMitraAll']);
         Route::post('/pembayaran/{id}', [MitraHilirController::class, 'bayarPermintaan']);
+        Route::post('/pembayaran/{id}/cek-status', [MidtransController::class, 'cekStatus']);
+
+        //Tracking Pengiriman
+        Route::get('/tracking/{id}', [TrackingController::class, 'riwayatMitra']);
+
 
     });
     // Lupa Password (tidak perlu auth)
@@ -74,6 +81,10 @@ Route::prefix('produsen')->group(function () {
         Route::get('/saldo', [ProdusenController::class, 'getSaldoProdusen']);
         Route::post('/pencairan', [ProdusenController::class, 'ajukanPencairan']);
         Route::get('/pencairan', [ProdusenController::class, 'getRiwayatPencairan']);
+
+        Route::post('/tracking/{id}', [TrackingController::class, 'tambah']);
+        Route::get('/tracking/{id}', [TrackingController::class, 'riwayatProdusen']);
+        
     });
     // Lupa Password (tidak perlu auth)
     Route::post('/forgot-password', [ProdusenController::class, 'kirimToken']);
@@ -110,6 +121,8 @@ Route::prefix('admin')->group(function () {
         Route::post('/pencairan/{id}/selesai', [AdminController::class, 'selesaikanPencairan']);
     });
 });
+
+Route::post('/midtrans/notification', [MidtransController::class, 'notification']);
 
 // ── File serving (CORS-friendly) ──────────────────────────
 Route::prefix('file')->group(function () {

@@ -7,6 +7,7 @@ use App\Models\Permintaan;
 use App\Models\Transaksi;
 use App\Models\Produk;
 use App\Models\Pembayaran;
+use App\Services\MidtransService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -238,18 +239,11 @@ class MitraHilirController extends Controller
     public function bayarPermintaan(Request $request, $id)
     {
         try {
-            $pesanan = \App\Models\Permintaan::with(['mitra', 'produk'])->where('Id_Permintaan', $id)->first();
-            
-            if (!$pesanan) {
-                return response()->json(['success' => false, 'message' => 'Pesanan tidak ditemukan']);
-            }
+            $user = $request->user();
+            $pesanan = Permintaan::with(['mitra', 'produk'])->where('Id_Permintaan', $id)->first();
 
-            $imagePath = null;
-            if ($request->hasFile('bukti_transfer')) {
-                $imagePath = $request->file('bukti_transfer')->store('bukti_pembayaran', 'public');
-            } else {
-                // 🚀 Jika foto gagal masuk, kasih error!
-                return response()->json(['success' => false, 'message' => 'GAGAL: Bukti transfer wajib diunggah!']);
+            if (!$pesanan || (string) $pesanan->Id_Mitra !== (string) $user->Id_Mitra) {
+                return response()->json(['success' => false, 'message' => 'Pesanan tidak ditemukan'], 404);
             }
 
             // Simpan data pemesan dari request jika dikirim
@@ -267,26 +261,61 @@ class MitraHilirController extends Controller
             }
             $pesanan->save();
 
-            // 🚀 MASUKKAN KE TABEL PEMBAYARAN (Ini yang membuat PMT muncul di Admin)
-            \Illuminate\Support\Facades\DB::table('pembayaran')->insert([
-                'id_transaksi'      => $id,
+            $grossAmount = (int) ($pesanan->Jumlah_Diminta * ($pesanan->produk->Harga_Produksi ?? 0));
+            if ($grossAmount < 1) {
+                return response()->json(['success' => false, 'message' => 'Harga produk belum tersedia'], 422);
+            }
+
+            $customer = [
+                'first_name' => $pesanan->nama_pemesan ?: ($pesanan->mitra->Nama_Mitra ?? 'Mitra Hilir'),
+                'phone'      => $pesanan->no_telp ?: ($pesanan->mitra->No_HP ?? ''),
+            ];
+            if (!empty($pesanan->mitra->Email)) {
+                $customer['email'] = $pesanan->mitra->Email;
+            }
+
+            $snap = MidtransService::buatSnap($id, $grossAmount, $customer);
+
+            // MASUKKAN / UPDATE TABEL PEMBAYARAN (Ini yang membuat PMT muncul di Admin)
+            $pembayaran = [
+                'order_id'          => $id,
+                'snap_token'        => $snap['snap_token'],
+                'id_mitra'          => $pesanan->Id_Mitra,
                 'jenis'             => 'permintaan',
                 'nama_mitra'        => $pesanan->mitra->Nama_Mitra ?? 'Mitra Hilir',
                 'nama_produk'       => $pesanan->produk->Nama_Produk ?? 'Produk Laut',
-                'jumlah_bayar'      => $pesanan->Jumlah_Diminta * ($pesanan->produk->Harga_Produksi ?? 0),
-                'bukti_transfer'    => $imagePath,
+                'jumlah_bayar'      => $grossAmount,
+                'bukti_transfer'    => null,
                 'tanggal_bayar'     => now(),
                 'status_pembayaran' => 'Menunggu Konfirmasi',
-            ]);
+                'metode_pembayaran' => 'midtrans',
+                'dibayar_pada'      => null,
+            ];
+
+            $existing = DB::table('pembayaran')->where('id_transaksi', $id)->first();
+            if ($existing) {
+                DB::table('pembayaran')->where('id_transaksi', $id)->update($pembayaran);
+            } else {
+                DB::table('pembayaran')->insert(array_merge(['id_transaksi' => $id], $pembayaran));
+            }
 
             // Ubah Status di Tabel Permintaan
             $pesanan->Status = 'Menunggu Validasi';
             $pesanan->save();
 
-            return response()->json(['success' => true, 'message' => 'Pembayaran berhasil dikirim dan menunggu validasi Admin']);
+            return response()->json([
+                'success'    => true,
+                'message'    => 'Silakan selesaikan pembayaran melalui Midtrans',
+                'order_id'   => $snap['order_id'],
+                'snap_url'   => $snap['snap_url'],
+                'snap_token' => $snap['snap_token'],
+            ]);
 
         } catch (\Exception $e) {
-            return response()->json(['success' => false, 'message' => 'Error Backend: ' . $e->getMessage()]);
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal membuat pembayaran Midtrans: ' . $e->getMessage(),
+            ], 500);
         }
     }
 
